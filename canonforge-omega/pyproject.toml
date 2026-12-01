@@ -11,3 +11,9 @@ dependencies = [
 
 [project.scripts]
 canonforge-omega = "api.app:app"
+
+[tool.setuptools.packages.find]
+include = ["omega_fusion_core*", "omega_144d_core*", "api*"]
+
+[tool.setuptools.package-data]
+omega_fusion_core = ["structural_dynamic_kernel.mjs", "structural_dynamic_runner.mjs"]

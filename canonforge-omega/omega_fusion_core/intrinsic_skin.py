@@ -97,3 +97,8 @@ class IntrinsicComputeEngine:
     def compare_skins(self,fine:NodeState,coarse:NodeState,metric:Callable=vector_residual)->float:
         return cross_skin_q(fine.skin_state,coarse.skin_state,
             lambda x:self.registry.translate(x,fine.coord.skin,coarse.coord.skin),metric)
+
+    def structural_dynamic(self,request:Dict[str,Any])->Dict[str,Any]:
+        """Execute the pinned upstream formal kernel; never invoke CanonGate."""
+        from .structural_dynamic import structural_dynamic
+        return structural_dynamic(request)
