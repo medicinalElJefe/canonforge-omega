@@ -1,0 +1,79 @@
+name: Draft CanonForge research release
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag: canonforge-research-vMAJOR.MINOR.PATCH'
+        required: true
+        type: string
+      expected_commit:
+        description: 'Exact reviewed default-branch commit SHA (40 lowercase hex)'
+        required: true
+        type: string
+      manifest_sha256:
+        description: 'SHA-256 of reviewed root MANIFEST.tsv'
+        required: true
+        type: string
+
+permissions: {}
+concurrency:
+  group: canonforge-research-release-draft
+  cancel-in-progress: false
+
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Validate reviewed source and create an unpublished draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVED_REPOSITORY: ${{ vars.CANONFORGE_RELEASE_REPOSITORY }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          TAG: ${{ inputs.tag }}
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+          MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          die() { printf '%s\n' "$*" >&2; exit 1; }
+
+          [[ -n "$APPROVED_REPOSITORY" && "$GITHUB_REPOSITORY" == "$APPROVED_REPOSITORY" ]] ||
+            die 'Set CANONFORGE_RELEASE_REPOSITORY to the exact dedicated release repository first.'
+          [[ "${GITHUB_REPOSITORY,,}" != 'medicinaleljefe/omegav6' && "${GITHUB_REPOSITORY,,}" != 'medicinaleljefe/canonforge-omega' ]] ||
+            die 'Refusing to draft from a live or mixed-purpose source repository.'
+          [[ "$GITHUB_EVENT_NAME" == 'workflow_dispatch' && "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" ]] ||
+            die 'Run manually from the default branch.'
+          [[ "$TAG" =~ ^canonforge-research-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'Invalid research tag.'
+          [[ "$EXPECTED_COMMIT" =~ ^[0-9a-f]{40}$ && "$EXPECTED_COMMIT" == "$GITHUB_SHA" ]] ||
+            die 'The supplied commit must be the exact workflow commit.'
+          [[ "$MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]] || die 'Invalid manifest SHA-256.'
+
+          root="repos/$GITHUB_REPOSITORY"
+          manifest=$(mktemp)
+          trap 'rm -f "$manifest"' EXIT
+          gh api --method GET -H 'Accept: application/vnd.github.raw+json' \
+            "$root/contents/MANIFEST.tsv" -f ref="$EXPECTED_COMMIT" > "$manifest"
+          [[ -s "$manifest" ]] || die 'Empty manifest.'
+          actual=$(sha256sum "$manifest" | cut -d ' ' -f 1)
+          [[ "$actual" == "$MANIFEST_SHA256" ]] || die 'Manifest digest mismatch.'
+
+          tags=$(gh api --method GET "$root/git/matching-refs/tags/$TAG" \
+            --jq ".[] | select(.ref == \"refs/tags/$TAG\") | .ref")
+          [[ -z "$tags" ]] || die 'Tag already exists; not changing it.'
+          matches=$(gh api --paginate --method GET "$root/releases" -f per_page=100 \
+            --jq ".[] | select(.tag_name == \"$TAG\") | .id")
+          [[ -z "$matches" ]] || die 'A release already exists for this tag; not changing it.'
+
+          note=$(printf 'Unpublished research draft.\n\nReviewed source commit: `%s`.\nManifest SHA-256: `%s`.\n' \
+            "$EXPECTED_COMMIT" "$MANIFEST_SHA256")
+          id=$(gh api --method POST "$root/releases" \
+            -f tag_name="$TAG" -f target_commitish="$EXPECTED_COMMIT" \
+            -f name="CanonForge Research ${TAG#canonforge-research-}" -f body="$note" \
+            -F draft=true --jq '.id')
+          [[ "$id" =~ ^[0-9]+$ ]] || die 'Missing release ID; inspect GitHub before retrying.'
+          gh api --method GET "$root/releases/$id" | jq -e --arg tag "$TAG" --arg sha "$EXPECTED_COMMIT" \
+            'select(.draft == true and .tag_name == $tag and .target_commitish == $sha) | .html_url' \
+            >> "$GITHUB_STEP_SUMMARY"
